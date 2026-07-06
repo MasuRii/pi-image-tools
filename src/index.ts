@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
+import { installAtomicImageDeletePatch } from "./atomic-image-delete.js";
 import { registerPasteImageCommand } from "./commands.js";
 import { loadImageToolsConfig } from "./config.js";
 import { DebugLogger } from "./debug-logger.js";
@@ -142,7 +143,7 @@ function queueImageAttachment(
     return;
   }
 
-  ctx.ui.pasteToEditor(`${IMAGE_ATTACHMENT_INDICATOR} `);
+  ctx.ui.pasteToEditor(IMAGE_ATTACHMENT_INDICATOR);
   ctx.ui.notify(successMessage, "info");
 }
 
@@ -198,6 +199,8 @@ async function showRecentSelectionPreview(
 }
 
 export default function imageToolsExtension(pi: ExtensionAPI): void {
+  installAtomicImageDeletePatch();
+
   const config = loadImageToolsConfig();
   if (!config.enabled) {
     return;
