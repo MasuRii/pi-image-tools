@@ -305,9 +305,33 @@ function requestInteractiveModeRender(mode: InteractiveModeLike): void {
   }
 }
 
-function addPreviewItemsAfterLatestUserMessage(
+// Find the user-message component that addMessageToChat just appended, so a
+// preview can be anchored to it. The components added for this message occupy
+// children[fromChildIndex..]; the user message is the last such component.
+function findAddedUserMessage(mode: InteractiveModeLike, fromChildIndex: number): unknown {
+  const children = mode.chatContainer?.children;
+  if (!Array.isArray(children)) {
+    return undefined;
+  }
+  const start = Math.max(0, fromChildIndex);
+  for (let index = children.length - 1; index >= start; index -= 1) {
+    if (isUserMessageComponentLike(children[index])) {
+      return children[index];
+    }
+  }
+  return undefined;
+}
+
+// Insert the preview immediately after the user message it belongs to.
+//
+// The anchor is a component *reference*, and its position is resolved lazily
+// here rather than from a captured index. This is what keeps previews in the
+// correct timeline slot on resume: history is replayed up front, but preview
+// items resolve asynchronously and out of order, so an index (or an "insert
+// after the latest user message" scan) would dump every preview at the bottom.
+function insertPreviewAfterMessage(
   mode: InteractiveModeLike,
-  fromChildIndex: number,
+  anchor: unknown,
   previewItems: ImagePreviewItem[],
 ): boolean {
   const chatContainer = mode.chatContainer;
@@ -316,24 +340,35 @@ function addPreviewItemsAfterLatestUserMessage(
     return false;
   }
 
-  const start = Math.max(0, fromChildIndex);
-  for (let index = children.length - 1; index >= start; index -= 1) {
-    const child = children[index];
-    if (!isUserMessageComponentLike(child)) {
-      continue;
+  let index = anchor === undefined ? -1 : children.indexOf(anchor);
+  if (index === -1) {
+    // Anchor gone (e.g. component removed): fall back to the most recent user
+    // message so the preview still appears rather than being dropped.
+    for (let i = children.length - 1; i >= 0; i -= 1) {
+      if (isUserMessageComponentLike(children[i])) {
+        index = i;
+        break;
+      }
     }
-
-    const previewComponent = new ImagePreviewChatComponent(previewItems);
-    const insertIndex = index + 1;
-    if (insertIndex >= children.length && typeof chatContainer?.addChild === "function") {
-      chatContainer.addChild(previewComponent);
-    } else {
-      children.splice(insertIndex, 0, previewComponent);
-    }
-    return true;
+  }
+  if (index === -1) {
+    return false;
   }
 
-  return false;
+  // Idempotent: avoid a duplicate preview if one is already in place (e.g. if
+  // the resume flow runs the patch more than once).
+  if (children[index + 1] instanceof ImagePreviewChatComponent) {
+    return false;
+  }
+
+  const previewComponent = new ImagePreviewChatComponent(previewItems);
+  const insertIndex = index + 1;
+  if (insertIndex >= children.length && typeof chatContainer?.addChild === "function") {
+    chatContainer.addChild(previewComponent);
+  } else {
+    children.splice(insertIndex, 0, previewComponent);
+  }
+  return true;
 }
 
 function patchInteractiveMode(logger?: DebugLogger): void {
@@ -390,9 +425,14 @@ function patchInteractiveMode(logger?: DebugLogger): void {
       return;
     }
 
+    // Capture the user message this call just added; the preview is anchored to
+    // it so it lands in the right timeline slot even when previews resolve
+    // asynchronously after the rest of the session has loaded (resume).
+    const anchor = findAddedUserMessage(mode, beforeCount);
+
     const preparedPreviewItems = consumePreparedPreviewItems(imagePayloads);
     if (preparedPreviewItems) {
-      if (addPreviewItemsAfterLatestUserMessage(mode, beforeCount, preparedPreviewItems)) {
+      if (insertPreviewAfterMessage(mode, anchor, preparedPreviewItems)) {
         requestInteractiveModeRender(mode);
       }
       return;
@@ -407,7 +447,7 @@ function patchInteractiveMode(logger?: DebugLogger): void {
           return;
         }
 
-        if (addPreviewItemsAfterLatestUserMessage(mode, beforeCount, previewItems)) {
+        if (insertPreviewAfterMessage(mode, anchor, previewItems)) {
           requestInteractiveModeRender(mode);
         }
       })

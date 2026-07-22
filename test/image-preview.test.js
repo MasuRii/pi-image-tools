@@ -518,6 +518,91 @@ test("inline user preview schedules session patches and adds preview below lates
   }
 });
 
+test("inline user preview keeps each resumed preview beside its own message", async () => {
+  // Regression: on resume the whole history is loaded up front and the preview
+  // items resolve asynchronously afterwards. The insertion used to scan from
+  // the end for "the latest user message", so every late-resolving preview was
+  // appended after the final message -- dumping every preview at the bottom.
+  const originalSetTimeout = globalThis.setTimeout;
+  const interactivePrototype = InteractiveMode.prototype;
+  const userMessagePrototype = UserMessageComponent.prototype;
+  const originalAddMessageToChat = interactivePrototype.addMessageToChat;
+  const originalGetUserMessageText = interactivePrototype.getUserMessageText;
+  const originalPreviewPatched = interactivePrototype.__piImageToolsPreviewPatched;
+  const originalOriginalAdd = interactivePrototype.__piImageToolsOriginalAddMessageToChat;
+  const originalOriginalGet = interactivePrototype.__piImageToolsOriginalGetUserMessageText;
+  const originalRender = userMessagePrototype.render;
+  const handlers = new Map();
+  const scheduled = [];
+
+  try {
+    delete interactivePrototype.__piImageToolsPreviewPatched;
+    delete interactivePrototype.__piImageToolsOriginalAddMessageToChat;
+    delete interactivePrototype.__piImageToolsOriginalGetUserMessageText;
+    interactivePrototype.getUserMessageText = () => "";
+    interactivePrototype.addMessageToChat = function addMessageFixture() {
+      this.chatContainer.children.push(Object.create(userMessagePrototype));
+    };
+    userMessagePrototype.render = () => ["base message"];
+    globalThis.setTimeout = (callback, delayMs) => {
+      scheduled.push({ callback, delayMs });
+      return { unref() {} };
+    };
+
+    registerInlineUserImagePreview({ on: (event, handler) => handlers.set(event, handler) });
+    await handlers.get("session_start")?.({}, { cwd: originalCwd });
+    for (const entry of scheduled) {
+      entry.callback();
+    }
+
+    const mode = Object.create(interactivePrototype);
+    mode.chatContainer = { children: [] };
+    const message = { role: "user", content: [SAMPLE_IMAGE] };
+
+    // Add three image messages up front (as a resume replay does). Their
+    // previews are still pending when the last message is already in the chat.
+    withEnv({ [DISABLE_SIXEL_ENV]: "1" }, () => {
+      mode.addMessageToChat(message);
+      mode.addMessageToChat(message);
+      mode.addMessageToChat(message);
+    });
+
+    // Flush the async preview builds.
+    for (let i = 0; i < 10; i += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+
+    const children = mode.chatContainer.children;
+    const userIndexes = [];
+    children.forEach((child, index) => {
+      if (child instanceof UserMessageComponent) {
+        userIndexes.push(index);
+      }
+    });
+
+    // Each user message is immediately followed by its own preview
+    // (interleaved), not all three previews clustered at the bottom.
+    assert.equal(children.length, 6);
+    assert.deepEqual(userIndexes, [0, 2, 4]);
+    for (const index of userIndexes) {
+      const next = children[index + 1];
+      assert.ok(next && !(next instanceof UserMessageComponent), "preview must follow its own message");
+      assert.ok(next.render(40).includes("↳ pasted image preview"));
+    }
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+    interactivePrototype.addMessageToChat = originalAddMessageToChat;
+    interactivePrototype.getUserMessageText = originalGetUserMessageText;
+    userMessagePrototype.render = originalRender;
+    if (originalPreviewPatched === undefined) delete interactivePrototype.__piImageToolsPreviewPatched;
+    else interactivePrototype.__piImageToolsPreviewPatched = originalPreviewPatched;
+    if (originalOriginalAdd === undefined) delete interactivePrototype.__piImageToolsOriginalAddMessageToChat;
+    else interactivePrototype.__piImageToolsOriginalAddMessageToChat = originalOriginalAdd;
+    if (originalOriginalGet === undefined) delete interactivePrototype.__piImageToolsOriginalGetUserMessageText;
+    else interactivePrototype.__piImageToolsOriginalGetUserMessageText = originalOriginalGet;
+  }
+});
+
 test("recent-cache writes enforce the configured max image byte limit", () => {
   const fixture = createFixture();
 
