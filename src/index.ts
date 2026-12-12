@@ -1,4 +1,4 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, InputEvent, InputEventResult } from "@earendil-works/pi-coding-agent";
 
 import { registerPasteImageCommand } from "./commands.js";
 import { loadImageToolsConfig } from "./config.js";
@@ -8,7 +8,9 @@ import { assertImageWithinByteLimit } from "./image-size.js";
 import { registerImagePasteKeybindings } from "./keybindings.js";
 import type { ClipboardImage, PasteContext } from "./types.js";
 
-const IMAGE_ATTACHMENT_INDICATOR = "[󰈟 Image Attached]";
+const IMAGE_GLYPH = "\u{F021F}";
+const IMAGE_LABEL = " Image Attached]";
+const IMAGE_ATTACHMENT_INDICATOR = `[${IMAGE_GLYPH}${IMAGE_LABEL}`;
 const IMAGE_PREVIEW_CUSTOM_TYPE = "pi-image-tools-preview";
 const RECENT_IMAGE_ENV_VAR = "PI_IMAGE_TOOLS_RECENT_DIRS";
 const RECENT_IMAGE_CACHE_DIR_ENV_VAR = "PI_IMAGE_TOOLS_RECENT_CACHE_DIR";
@@ -82,29 +84,61 @@ function imageToBase64(image: ClipboardImage): string {
   return Buffer.from(image.bytes).toString("base64");
 }
 
-function countOccurrences(text: string, token: string): number {
-  if (token.length === 0) {
-    return 0;
+export function handleImageInput(
+  event: InputEvent,
+  ctx: PasteContext,
+  pendingImages: PendingImage[],
+): InputEventResult {
+  if (event.source === "extension" || pendingImages.length === 0) {
+    return { action: "continue" };
   }
 
-  let count = 0;
+  let text = "";
   let cursor = 0;
-  while (cursor < text.length) {
-    const index = text.indexOf(token, cursor);
-    if (index === -1) {
+  let markerCount = 0;
+  const images: PendingImage[] = [];
+  while (cursor < event.text.length) {
+    const glyph = event.text.indexOf(IMAGE_GLYPH, cursor);
+    if (glyph === -1) {
       break;
     }
 
-    count += 1;
-    cursor = index + token.length;
+    const hasBracket = event.text[glyph - 1] === "[";
+    text += event.text.slice(cursor, hasBracket ? glyph - 1 : glyph);
+
+    // Consume only the surviving prefix of the label. An edited marker still occupies its queue slot.
+    cursor = glyph + IMAGE_GLYPH.length;
+    let length = 0;
+    while (length < IMAGE_LABEL.length && event.text[cursor + length] === IMAGE_LABEL[length]) {
+      length++;
+    }
+    cursor += length;
+    const image = pendingImages[markerCount++];
+    if (image && hasBracket && length === IMAGE_LABEL.length) {
+      images.push(image);
+    }
   }
 
-  return count;
-}
+  // With missing or extra markers we cannot identify which of several images the user kept.
+  if (pendingImages.length > 1 && markerCount !== pendingImages.length) {
+    images.length = 0;
+  }
+  const dropped = pendingImages.length - images.length;
+  pendingImages.length = 0;
+  if (dropped > 0 && ctx.hasUI) {
+    const count = dropped === 1 ? "1 image" : `${dropped} images`;
+    ctx.ui.notify(`Skipped ${count} because attachment markers were edited or removed.`, "warning");
+  }
+  if (markerCount === 0) {
+    return { action: "continue" };
+  }
 
-function removeAttachmentIndicators(text: string): string {
-  const withoutMarkers = text.split(IMAGE_ATTACHMENT_INDICATOR).join("");
-  return withoutMarkers.replace(/\n{3,}/g, "\n\n").trim();
+  text = (text + event.text.slice(cursor)).replace(/\n{3,}/g, "\n\n").trim();
+  const attached = [...(event.images ?? []), ...images];
+  if (!text && attached.length === 0) {
+    return { action: "handled" };
+  }
+  return { action: "transform", text, images: attached };
 }
 
 async function cacheImageForRecentPicker(ctx: PasteContext, image: ClipboardImage): Promise<void> {
@@ -304,32 +338,7 @@ export default function imageToolsExtension(pi: ExtensionAPI): void {
     }
   };
 
-  pi.on("input", async (event) => {
-    if (event.source === "extension") {
-      return { action: "continue" as const };
-    }
-
-    if (pendingImages.length === 0) {
-      return { action: "continue" as const };
-    }
-
-    const markerCount = countOccurrences(event.text, IMAGE_ATTACHMENT_INDICATOR);
-    if (markerCount === 0) {
-      pendingImages.length = 0;
-      return { action: "continue" as const };
-    }
-
-    const imagesToAttach = pendingImages.splice(0, markerCount);
-    if (imagesToAttach.length === 0) {
-      return { action: "continue" as const };
-    }
-
-    return {
-      action: "transform" as const,
-      text: removeAttachmentIndicators(event.text),
-      images: [...(event.images ?? []), ...imagesToAttach],
-    };
-  });
+  pi.on("input", (event, ctx) => handleImageInput(event, ctx, pendingImages));
 
   registerImagePasteKeybindings(pi, pasteImageFromClipboard, { config, logger });
   registerPasteImageCommand(pi, {
