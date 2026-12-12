@@ -122,6 +122,7 @@ const sixelProtocolModule = await import(pathToFileURL(join(TEST_DIST_DIR, "src"
 const inlineUserPreviewModule = await import(pathToFileURL(join(TEST_DIST_DIR, "src", "inline-user-preview.js")).href);
 const codingAgentModule = await import("@earendil-works/pi-coding-agent");
 
+const { handleImageInput } = await import(pathToFileURL(join(TEST_DIST_DIR, "src", "index.js")).href);
 const { buildPreviewItems } = imagePreviewModule;
 const { getBase64DecodedByteLength } = await import(pathToFileURL(join(TEST_DIST_DIR, "src", "image-size.js")).href);
 const {
@@ -141,6 +142,72 @@ const originalCwd = process.cwd();
 test.after(() => {
   setActiveTerminalImageSettingsCwd(originalCwd);
   rmSync(TEST_DIST_DIR, { recursive: true, force: true });
+});
+
+const MARKER = "[\u{F021F} Image Attached]";
+
+function submitDraft(text, pending, images = []) {
+  const warnings = [];
+  const ctx = { hasUI: true, ui: { notify: (message, level) => warnings.push({ message, level }) } };
+  const result = handleImageInput({ source: "interactive", text, images }, ctx, pending);
+  assert.equal(pending.length, 0);
+  return { result, warnings };
+}
+
+test("every backspaced marker with a glyph is removed and warns about the lost image", () => {
+  const characters = Array.from(MARKER);
+  for (let length = 2; length < characters.length; length++) {
+    const prefix = characters.slice(0, length).join("");
+    const { result, warnings } = submitDraft(`describe ${prefix}`, [SAMPLE_IMAGE]);
+    assert.deepEqual(result, { action: "transform", text: "describe", images: [] }, prefix);
+    assert.equal(warnings.length, 1);
+    assert.equal(warnings[0].level, "warning");
+    assert.match(warnings[0].message, /1 image/);
+  }
+  assert.deepEqual(submitDraft(MARKER.slice(0, -1), [SAMPLE_IMAGE]).result, { action: "handled" });
+  assert.equal(submitDraft(MARKER.slice(1), [SAMPLE_IMAGE]).result.action, "handled");
+});
+
+test("each partial marker consumes its own slot without shifting intact images", () => {
+  const first = { ...SAMPLE_IMAGE, data: "first" };
+  const second = { ...SAMPLE_IMAGE, data: "second" };
+  const partial = MARKER.slice(0, -5);
+  for (const [draft, expected] of [
+    [MARKER + MARKER, [first, second]],
+    [partial + MARKER, [second]],
+    [MARKER + partial, [first]],
+    [partial + partial, []],
+  ]) {
+    const { result, warnings } = submitDraft(draft, [first, second], [SAMPLE_IMAGE]);
+    assert.deepEqual(result, { action: "transform", text: "", images: [SAMPLE_IMAGE, ...expected] });
+    assert.equal(warnings.length, expected.length === 2 ? 0 : 1);
+  }
+});
+
+test("extension input leaves pending images for the next user message", () => {
+  const pending = [SAMPLE_IMAGE];
+  assert.deepEqual(handleImageInput({ source: "extension", text: "hello" }, {}, pending), { action: "continue" });
+  assert.deepEqual(submitDraft(`describe ${MARKER}`, pending).result, {
+    action: "transform",
+    text: "describe",
+    images: [SAMPLE_IMAGE],
+  });
+});
+
+test("a missing marker cannot cause the wrong image to be sent", () => {
+  const { result, warnings } = submitDraft(`describe ${MARKER}`, [SAMPLE_IMAGE, { ...SAMPLE_IMAGE, data: "other" }]);
+  assert.deepEqual(result, { action: "transform", text: "describe", images: [] });
+  assert.match(warnings[0].message, /2 images/);
+});
+
+test("ordinary brackets survive even when a pending image was removed", () => {
+  const code = "arr[0] dict[key]\n```js\n[1,2]\n```\n[";
+  for (const text of ["", "[", code]) {
+    const { result, warnings } = submitDraft(text, [SAMPLE_IMAGE]);
+    assert.deepEqual(result, { action: "continue" });
+    assert.equal(warnings.length, 1);
+  }
+  assert.equal(submitDraft(`${MARKER.slice(0, -1)} ${code}`, [SAMPLE_IMAGE]).result.text, code);
 });
 
 test("buildPreviewItems honors project terminal.imageWidthCells overrides", async () => {
