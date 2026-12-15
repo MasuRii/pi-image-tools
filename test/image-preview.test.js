@@ -133,7 +133,8 @@ const { extensionToMimeType, mimeTypeToExtension, normalizeMimeType, selectPrefe
 const { hasGraphicalSession, readClipboardImage } = clipboardModule;
 const { discoverRecentImages, persistImageToRecentCache, loadRecentImage } = recentImagesModule;
 const { ensureCompleteSixelSequence } = sixelProtocolModule;
-const { registerInlineUserImagePreview } = inlineUserPreviewModule;
+const { ImagePreviewChatComponent, registerInlineUserImagePreview } = inlineUserPreviewModule;
+const { Image } = await import("@earendil-works/pi-tui");
 const { InteractiveMode, UserMessageComponent } = codingAgentModule;
 
 const originalCwd = process.cwd();
@@ -515,6 +516,31 @@ test("inline user preview schedules session patches and adds preview below lates
     else userMessagePrototype.__piImageToolsInlinePatched = originalInlinePatched;
     if (originalInlineRender === undefined) delete userMessagePrototype.__piImageToolsInlineOriginalRender;
     else userMessagePrototype.__piImageToolsInlineOriginalRender = originalInlineRender;
+  }
+});
+
+test("inline preview reuses one Image per item and picks up output that changes after first render", () => {
+  // Simulates an Image whose first render is a text fallback and later renders
+  // are the picture (e.g. oh-my-pi's async WebP/JPEG -> PNG conversion).
+  const originalRender = Image.prototype.render;
+  const instances = new Set();
+  Image.prototype.render = function fakeRender() {
+    instances.add(this);
+    this.fakeRenders = (this.fakeRenders ?? 0) + 1;
+    return [this.fakeRenders === 1 ? "[Image: fallback]" : "PICTURE"];
+  };
+
+  try {
+    const preview = new ImagePreviewChatComponent([
+      { protocol: "native", data: SAMPLE_IMAGE.data, mimeType: SAMPLE_IMAGE.mimeType },
+    ]);
+
+    assert.ok(preview.render(40).includes("[Image: fallback]"));
+    assert.ok(preview.render(40).includes("PICTURE"));
+    assert.ok(preview.render(40).includes("PICTURE"));
+    assert.equal(instances.size, 1);
+  } finally {
+    Image.prototype.render = originalRender;
   }
 });
 

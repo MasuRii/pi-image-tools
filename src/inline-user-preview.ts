@@ -49,7 +49,7 @@ interface InteractiveModeLike {
   };
 }
 
-class ImagePreviewChatComponent {
+export class ImagePreviewChatComponent {
   // Persist one Image per native item so it is NOT rebuilt on every render.
   // Building a new Image each frame allocates a fresh terminal image id, so the
   // escape sequence it emits changes on every render. The TUI's differential
@@ -58,25 +58,16 @@ class ImagePreviewChatComponent {
   // which pins a CPU core and causes visible flicker. Reusing the instance keeps
   // the id (and thus the rendered output) stable and lets Image reuse its own
   // per-width line cache, so steady-state redraws cost nothing.
+  // No component-level line cache: Image output can change after its first
+  // render (e.g. oh-my-pi's async WebP/JPEG -> PNG conversion).
   private readonly nativeImages = new Map<number, Image>();
-  private cachedWidth?: number;
-  private cachedLines?: string[];
 
   constructor(private readonly items: readonly ImagePreviewItem[]) {}
 
   invalidate(): void {
-    this.cachedWidth = undefined;
-    this.cachedLines = undefined;
-  }
-
-  render(width: number): string[] {
-    if (this.cachedLines && this.cachedWidth === width) {
-      return this.cachedLines;
+    for (const image of this.nativeImages.values()) {
+      image.invalidate();
     }
-    const lines = this.renderPreviewLines(width);
-    this.cachedLines = lines;
-    this.cachedWidth = width;
-    return lines;
   }
 
   private nativeLines(index: number, item: ImagePreviewItem, width: number): string[] {
@@ -100,7 +91,7 @@ class ImagePreviewChatComponent {
     return image.render(Math.max(8, width));
   }
 
-  private renderPreviewLines(width: number): string[] {
+  render(width: number): string[] {
     if (this.items.length === 0) {
       return [];
     }
