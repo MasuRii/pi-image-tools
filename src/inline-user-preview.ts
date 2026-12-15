@@ -49,33 +49,72 @@ interface InteractiveModeLike {
   };
 }
 
-class ImagePreviewChatComponent {
+export class ImagePreviewChatComponent {
+  // Persist one Image per native item so it is NOT rebuilt on every render.
+  // Building a new Image each frame allocates a fresh terminal image id, so the
+  // escape sequence it emits changes on every render. The TUI's differential
+  // renderer then treats the image line as changed every frame and re-emits it,
+  // forcing the terminal to re-transmit and re-decode the image continuously --
+  // which pins a CPU core and causes visible flicker. Reusing the instance keeps
+  // the id (and thus the rendered output) stable and lets Image reuse its own
+  // per-width line cache, so steady-state redraws cost nothing.
+  // No component-level line cache: Image output can change after its first
+  // render (e.g. oh-my-pi's async WebP/JPEG -> PNG conversion).
+  private readonly nativeImages = new Map<number, Image>();
+
   constructor(private readonly items: readonly ImagePreviewItem[]) {}
 
-  invalidate(): void {}
+  invalidate(): void {
+    for (const image of this.nativeImages.values()) {
+      image.invalidate();
+    }
+  }
+
+  private nativeLines(index: number, item: ImagePreviewItem, width: number): string[] {
+    if (!item.data) {
+      return [];
+    }
+    let image = this.nativeImages.get(index);
+    if (!image) {
+      image = new Image(
+        item.data,
+        item.mimeType,
+        {
+          fallbackColor: (text: string) => text,
+        },
+        {
+          maxWidthCells: item.maxWidthCells,
+        },
+      );
+      this.nativeImages.set(index, image);
+    }
+    return image.render(Math.max(8, width));
+  }
 
   render(width: number): string[] {
-    return renderPreviewLines(this.items, width);
+    if (this.items.length === 0) {
+      return [];
+    }
+
+    const lines: string[] = ["", "↳ pasted image preview"];
+
+    for (let index = 0; index < this.items.length; index++) {
+      const item = this.items[index];
+      lines.push("");
+
+      if (item.protocol === "sixel" && item.sixelSequence) {
+        lines.push(...buildSixelRenderLines(item.sixelSequence, item.rows));
+      } else {
+        lines.push(...this.nativeLines(index, item, width));
+      }
+
+      if (item.warning) {
+        lines.push(...item.warning.split(/\r?\n/).filter((line) => line.length > 0));
+      }
+    }
+
+    return fitLinesToWidth(lines, width);
   }
-}
-
-function buildNativeLines(item: ImagePreviewItem, width: number): string[] {
-  if (!item.data) {
-    return [];
-  }
-
-  const image = new Image(
-    item.data,
-    item.mimeType,
-    {
-      fallbackColor: (text: string) => text,
-    },
-    {
-      maxWidthCells: item.maxWidthCells,
-    },
-  );
-
-  return image.render(Math.max(8, width));
 }
 
 function fitLineToWidth(line: string, width: number): string {
@@ -93,30 +132,6 @@ function fitLineToWidth(line: string, width: number): string {
 
 function fitLinesToWidth(lines: readonly string[], width: number): string[] {
   return lines.map((line) => fitLineToWidth(line, width));
-}
-
-function renderPreviewLines(items: readonly ImagePreviewItem[], width: number): string[] {
-  if (items.length === 0) {
-    return [];
-  }
-
-  const lines: string[] = ["", "↳ pasted image preview"];
-
-  for (const item of items) {
-    lines.push("");
-
-    if (item.protocol === "sixel" && item.sixelSequence) {
-      lines.push(...buildSixelRenderLines(item.sixelSequence, item.rows));
-    } else {
-      lines.push(...buildNativeLines(item, width));
-    }
-
-    if (item.warning) {
-      lines.push(...item.warning.split(/\r?\n/).filter((line) => line.length > 0));
-    }
-  }
-
-  return fitLinesToWidth(lines, width);
 }
 
 function toUserMessage(value: unknown): UserMessageLike {
